@@ -28,6 +28,9 @@ refined quant -> KLD report), with a measured Qwen3.5-9B IQ3_XXS run.
      graph (libllama-capture, native patch 0010) and accumulates the Grams on the GPUs from its buffers, then
      `python -m ggufrefine.capture.merge_grams` builds the train / test splits. `capture.hf` is an fp32 transformers
      reference for checking a capture (`capture.compare`).
+   - Routed experts of a llama.cpp MoE (MUL_MAT_ID, which `capture.ggml` skips): `python -m ggufrefine.capture.moe`
+     (native patch 0012 hands over the routing weights) accumulates per-expert Hessians H_e = sum (w x)(w x)^T, a few
+     layers per forward pass (fp32 [E, K, K] per layer and split).
    - Kimi-K3.1 (1.56 TB reference, larger than VRAM + RAM): `models/kimi_k3/capture/capture.sh`, a layer-major fp32
      PyTorch forward that dumps the routed-expert inputs. It streams each layer's weights once per round of tokens;
      llama.cpp runs every ubatch through all layers, so the weights that overflow VRAM are re-read per ubatch (measured:
@@ -35,7 +38,8 @@ refined quant -> KLD report), with a measured Qwen3.5-9B IQ3_XXS run.
 2. **Refine**: per group of tensors sharing one input, Hessians from the capture, stock codes from the stock GGUF
    (dense) or the quantizer + imatrix (K3.1), coordinate descent on the codewords; codes written straight into a copy
    of the stock GGUF.
-   Dense / ggml-captured models: `python -m ggufrefine.models.dense`; K3.1: `models/kimi_k3/refine_all.sh TYPE TARGET.gguf`.
+   Dense / ggml-captured models: `python -m ggufrefine.models.dense`; their routed experts: `python -m ggufrefine.models.moe`;
+   K3.1: `models/kimi_k3/refine_all.sh TYPE TARGET.gguf`.
 3. **Plan** (optional): held-out error per (layer, role, type) on a stratified expert sample (`errtab_all.sh`), then an
    exact knapsack over types under a byte budget (`python -m ggufrefine.alloc.plan`).
 4. **Evaluate**: `models/kimi_k3/matched_eval.sh` builds the stock file with the same recipe, checks that it differs
@@ -53,7 +57,7 @@ Each script lists its environment variables (model directory, capture root, imat
 | `ggufrefine/quant/` | IQ block codecs (`codes.py`); Triton kernels per codebook family (`kernels/`); ggml quantizer via ctypes |
 | `ggufrefine/ggufio.py` | tensor table, per-expert reads, dequantized weights, imatrix rows, verified in-place writes |
 | `ggufrefine/fold.py`, `patch.py` | fold `<tensor>-e<E>.npy` outputs into a GGUF in place; in-place patch with backup / revert |
-| `ggufrefine/capture/` | Gram storage format and merger; ggml-graph capture (`ggml.py`), fp32 transformers reference (`hf.py`), capture comparison (`compare.py`) |
+| `ggufrefine/capture/` | Gram storage format and merger; ggml-graph capture (`ggml.py`), routed-expert capture (`moe.py`), fp32 transformers reference (`hf.py`), capture comparison (`compare.py`) |
 | `ggufrefine/alloc/` | error tables (`errtab.py`), stratified estimates + type plan (`plan.py`), exact knapsack (`knapsack.py`) |
 | `ggufrefine/corpus.py` | calibration corpus from a JSON spec: train / test / eval split by group before packing, held-out runs shared with train or the imatrix text cut out |
 | `ggufrefine/eval/` | llama-kld-swap client (`kldswap.py`), multi-base runner (`kld.py`), per-domain paired report (`report.py`), calibration-overlap split (`overlap.py`), sensitivity probes (`probe.py`), build check (`check_build.py`) |

@@ -1,0 +1,28 @@
+diff --git a/tools/capture/capture.cpp b/tools/capture/capture.cpp
+--- a/tools/capture/capture.cpp
++++ b/tools/capture/capture.cpp
+@@ -34,6 +34,7 @@ typedef struct {
+ 
+ #define LC_MUL_MAT    0
+ #define LC_MUL_MAT_ID 1
++#define LC_NODE       2   // a named graph node (MoE routing weights "ffn_moe_weights*"): weight = node name, x = node
+ 
+ // ask = 1: return nonzero to receive the data of this node; ask = 0: data call, return value ignored (nonzero = continue)
+ typedef int (*lc_cb)(void * user, const char * weight, int32_t op, int32_t ask, const lc_tensor * x, const lc_tensor * ids);
+@@ -81,6 +82,16 @@ static void fill(lc_tensor & o, const ggml_tensor * t) {
+ 
+ static bool lc_eval_cb(struct ggml_tensor * t, bool ask, void * user_data) {
+     auto * s = (lc_state *) user_data;
++    if (std::strncmp(t->name, "ffn_moe_weights", 15) == 0 && std::strstr(t->name, "_sum") == nullptr) {
++        // routing weights of the selected experts, in graph order before that layer's expert matmuls
++        lc_tensor nt{};
++        fill(nt, t);
++        if (ask) {
++            nt.data = nullptr;
++        }
++        const int r = s->cb(s->user, t->name, LC_NODE, ask ? 1 : 0, &nt, nullptr);
++        return ask ? r != 0 : true;
++    }
+     if (t->op != GGML_OP_MUL_MAT && t->op != GGML_OP_MUL_MAT_ID) {
+         return ask ? false : true;
+     }
