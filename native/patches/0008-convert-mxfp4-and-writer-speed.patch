@@ -2,7 +2,7 @@ Converter speedups for building reference GGUFs: byte-paired MXFP4 repack with t
 shared safetensors mmaps, u32 BF16 rounding, buffered/prefetching GGUFWriter.
 
 diff --git a/conversion/base.py b/conversion/base.py
-index 7cfbff321..358a31a82 100644
+index 025dc4790..dc56bb488 100644
 --- a/conversion/base.py
 +++ b/conversion/base.py
 @@ -16,6 +16,7 @@ from enum import IntEnum
@@ -13,7 +13,7 @@ index 7cfbff321..358a31a82 100644
  from itertools import chain
  from math import prod
  from transformers import AutoConfig
-@@ -1254,15 +1255,20 @@ class ModelBase:
+@@ -1308,15 +1309,20 @@ class ModelBase:
          if tuple(s.shape) != (rows, n_blocks):
              raise ValueError(f"MXFP4 scale shape {tuple(s.shape)} does not match {(rows, n_blocks)}")
  
@@ -43,7 +43,7 @@ index 7cfbff321..358a31a82 100644
  
      def _mxfp4_expert_tensor(self, loaders: list[tuple[Callable[[], Tensor], Callable[[], Tensor]]]):
          """
-@@ -1279,11 +1285,17 @@ class ModelBase:
+@@ -1333,11 +1339,17 @@ class ModelBase:
  
          def load(fns: list[tuple[Callable[[], Tensor], Callable[[], Tensor]]]) -> np.ndarray:
              out = np.empty(byte_shape, dtype=np.uint8)
@@ -63,7 +63,7 @@ index 7cfbff321..358a31a82 100644
  
          # loaders goes through args, not the closure, so that `func` matches
 diff --git a/gguf-py/gguf/gguf_writer.py b/gguf-py/gguf/gguf_writer.py
-index eb0bd91d0..b0941b2ed 100644
+index ba7e4c773..6f2e6df9b 100644
 --- a/gguf-py/gguf/gguf_writer.py
 +++ b/gguf-py/gguf/gguf_writer.py
 @@ -1,5 +1,6 @@
@@ -183,7 +183,7 @@ index eb0bd91d0..b0941b2ed 100644
      def write_padding(self, fp: IO[bytes], n: int, align: int | None = None) -> None:
          pad = GGUFWriter.ggml_pad(n, align if align is not None else self.data_alignment) - n
          if pad != 0:
-@@ -441,7 +522,7 @@ class GGUFWriter:
+@@ -445,7 +526,7 @@ class GGUFWriter:
          assert ti.nbytes == tensor.nbytes
  
          self.write_padding(fout, fout.tell())
@@ -192,7 +192,7 @@ index eb0bd91d0..b0941b2ed 100644
          self.write_padding(fout, tensor.nbytes)
  
          self.state = WriterState.WEIGHTS
-@@ -467,6 +548,20 @@ class GGUFWriter:
+@@ -471,6 +552,20 @@ class GGUFWriter:
                      shard_bar = tqdm(desc=f"Shard (0/{len(self.fout)})", total=None, unit="byte", unit_scale=True)
                  bar = tqdm(desc="Writing", total=total_bytes, unit="byte", unit_scale=True)
  
@@ -213,7 +213,7 @@ index eb0bd91d0..b0941b2ed 100644
              for i, (fout, tensors) in enumerate(zip(self.fout, self.tensors)):
                  if shard_bar is not None:
                      shard_bar.set_description(f"Shard ({i + 1}/{len(self.fout)})")
-@@ -492,8 +587,10 @@ class GGUFWriter:
+@@ -496,8 +591,10 @@ class GGUFWriter:
          else:
              self.temp_file.seek(0)
  
@@ -225,7 +225,7 @@ index eb0bd91d0..b0941b2ed 100644
              self.temp_file.close()
  
          self.state = WriterState.WEIGHTS
-@@ -505,7 +602,9 @@ class GGUFWriter:
+@@ -509,7 +606,9 @@ class GGUFWriter:
  
      def close(self) -> None:
          if self.fout is not None:

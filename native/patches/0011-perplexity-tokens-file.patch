@@ -1,10 +1,10 @@
 perplexity: --tokens-file, evaluate (and write a KLD base of) given int32 token ids instead of tokenizing -f text.
 
 diff --git a/common/arg.cpp b/common/arg.cpp
-index 4e031cb7f..2f35749ea 100644
+index 163ac85dd..6288a2381 100644
 --- a/common/arg.cpp
 +++ b/common/arg.cpp
-@@ -2499,6 +2499,14 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+@@ -2511,6 +2511,14 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
              params.logits_file = value;
          }
      ).set_examples({LLAMA_EXAMPLE_PERPLEXITY}));
@@ -20,10 +20,10 @@ index 4e031cb7f..2f35749ea 100644
          {"--ppl-stride"}, "N",
          string_format("stride for perplexity calculation (default: %d)", params.ppl_stride),
 diff --git a/common/common.h b/common/common.h
-index e16bee7c1..c674fd92b 100644
+index e5f4fb2af..f2e17e8ba 100644
 --- a/common/common.h
 +++ b/common/common.h
-@@ -542,6 +542,7 @@ struct common_params {
+@@ -543,6 +543,7 @@ struct common_params {
      std::string input_prefix         = ""; // string to prefix user inputs with                             // NOLINT
      std::string input_suffix         = ""; // string to suffix user inputs with                             // NOLINT
      std::string logits_file          = ""; // file for saving *all* logits                                  // NOLINT
@@ -32,7 +32,7 @@ index e16bee7c1..c674fd92b 100644
  
      // llama-debug specific options
 diff --git a/tools/perplexity/perplexity.cpp b/tools/perplexity/perplexity.cpp
-index 601361acd..901747798 100644
+index 079c1625f..3474777b1 100644
 --- a/tools/perplexity/perplexity.cpp
 +++ b/tools/perplexity/perplexity.cpp
 @@ -439,6 +439,23 @@ static results_perplexity perplexity_v2(llama_context * ctx, const common_params

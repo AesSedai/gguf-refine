@@ -2,10 +2,10 @@ Cap pinned host buffers at 8 GiB (GGML_CUDA_HOST_MAX_BUFFER_SIZE_MB) so one fail
 demotes that chunk to pageable memory instead of the whole host spill.
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index a2db28ade..f561f35fc 100644
+index bd01ca7e0..cd055f0ef 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -1768,6 +1768,28 @@ static void ggml_backend_cuda_host_buffer_free_buffer(ggml_backend_buffer_t buff
+@@ -1773,6 +1773,28 @@ static void ggml_backend_cuda_host_buffer_free_buffer(ggml_backend_buffer_t buff
      CUDA_CHECK(cudaFreeHost(buffer->context));
  }
  
@@ -34,7 +34,7 @@ index a2db28ade..f561f35fc 100644
  static void * ggml_cuda_host_malloc(size_t size) {
      if (ggml_cuda_pinned_memory_disabled()) {
          return nullptr;
-@@ -1801,12 +1823,6 @@ static ggml_backend_buffer_t ggml_backend_cuda_host_buffer_type_alloc_buffer(ggm
+@@ -1806,12 +1828,6 @@ static ggml_backend_buffer_t ggml_backend_cuda_host_buffer_type_alloc_buffer(ggm
      return buffer;
  }
  

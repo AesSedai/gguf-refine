@@ -32,7 +32,7 @@ index 000000000..641cf7b95
 +endif()
 diff --git a/tools/capture/capture.cpp b/tools/capture/capture.cpp
 new file mode 100644
-index 0000000..8d996dd
+index 000000000..8d996dd48
 --- /dev/null
 +++ b/tools/capture/capture.cpp
 @@ -0,0 +1,191 @@

@@ -13,6 +13,6 @@ Base: upstream commit in `LLAMA_COMMIT`. `build.sh [SRC_DIR]` clones (or reuses)
 | 0006 imatrix parallel moe | OpenMP expert accumulation | imatrix stage |
 | 0007 debug tensor dumps | `LLAMA_DUMP_TENSORS_DIR`, `LLAMA_NAN_PROBE` | comparing a capture with the ggml graph |
 | 0008 convert mxfp4 and writer speed | faster MXFP4 repack / GGUFWriter | building reference GGUFs |
-| 0009 cuda gpu quantizer | `ggml_cuda_quantize_weights`, byte-identical to CPU | refine / errtab (via ctypes) |
+| 0009 cuda gpu quantizer | `ggml_cuda_quantize_weights`, CUDA candidate scoring, unpruned state cache, tied expert option and MXFP4 candidates | refine / errtab (via ctypes) |
 | 0010 capture library | `libllama-capture`: eval-callback access to every weight matmul's input | `ggufrefine.capture.ggml` |
 | 0011 perplexity tokens file | `llama-perplexity --tokens-file`: evaluate / write a KLD base from int32 token ids | eval sets with chat markup (`ggufrefine.corpus`) |

@@ -204,6 +204,19 @@ index 102c6924d..7e2d89654 100644
      }
  
      return true;
+diff --git a/examples/debug/debug.cpp b/examples/debug/debug.cpp
+index 18a264b63..acbdeb24a 100644
+--- a/examples/debug/debug.cpp
++++ b/examples/debug/debug.cpp
+@@ -187,7 +187,7 @@ static bool run(llama_context * ctx, const common_params & params) {
+ 
+     const bool add_bos = llama_vocab_get_add_bos(vocab);
+ 
+-    std::vector<llama_token> tokens = common_tokenize(ctx, params.prompt, add_bos);
++    std::vector<llama_token> tokens = common_tokenize(ctx, params.prompt, add_bos, /*parse_special*/ true);
+ 
+     if (tokens.empty()) {
+         LOG_ERR("%s : there are not input tokens to process - (try to provide a prompt with '-p')\n", __func__);
 diff --git a/examples/eval-callback/eval-callback.cpp b/examples/eval-callback/eval-callback.cpp
 index 703ce130b..982fd1601 100644
 --- a/examples/eval-callback/eval-callback.cpp
@@ -230,16 +243,3 @@ index 703ce130b..982fd1601 100644
      params.cb_eval_user_data = &cb_data;
      params.warmup = false;
  
-diff --git a/examples/debug/debug.cpp b/examples/debug/debug.cpp
-index 18a264b63..acbdeb24a 100644
---- a/examples/debug/debug.cpp
-+++ b/examples/debug/debug.cpp
-@@ -187,7 +187,7 @@ static bool run(llama_context * ctx, const common_params & params) {
- 
-     const bool add_bos = llama_vocab_get_add_bos(vocab);
- 
--    std::vector<llama_token> tokens = common_tokenize(ctx, params.prompt, add_bos);
-+    std::vector<llama_token> tokens = common_tokenize(ctx, params.prompt, add_bos, /*parse_special*/ true);
- 
-     if (tokens.empty()) {
-         LOG_ERR("%s : there are not input tokens to process - (try to provide a prompt with '-p')\n", __func__);
