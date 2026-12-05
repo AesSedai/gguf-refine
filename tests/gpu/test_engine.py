@@ -101,6 +101,8 @@ class Engine(unittest.TestCase):
         f2 = iq.unpack(t, raw)
         self.assertTrue(np.array_equal(iq.pack(t, f2), raw), f"{t}: packed codes do not round-trip")
         for k in f1:
+            if k == "raw":                                                    # scalar types: the stock-byte template
+                continue
             self.assertTrue(np.array_equal(np.asarray(f2[k]), np.asarray(f1[k])), f"{t}: field {k} changed by packing")
         gg = dequantize(raw.reshape(R, -1), getattr(QT, t)).reshape(R, K).astype(np.float32)
         ngg = int((gg != q).sum())
@@ -170,6 +172,37 @@ class Engine(unittest.TestCase):
 
     def test_iq2_s(self):
         self.free_sign("IQ2_S")
+
+    # ---- scalar types (Q4_0 .. Q8_0, Q2_K .. Q6_K, IQ4_NL, IQ4_XS, MXFP4)
+    def test_scalar(self):
+        R, K, dev = R_ROWS, 2048, self.dev
+        for t in iq.SCALAR:
+            with self.subTest(t=t):
+                Ws, Hs, fs = make_problem(t, R, K, dev, single_thread)
+                rr = reference.ScalarRefiner(t, dev)
+                t0 = time.time()
+                ref_out = []
+                for e in range(E):
+                    f1, mv = rr.run(Ws[e], fs[e], Hs[e], sweeps=SWEEPS)
+                    ref_out.append((f1, mv, list(rr.obj_log)))
+                torch.cuda.synchronize(); t_ref = time.time() - t0
+                fr = engine.FastRefiner(t, dev)
+                W, Hf, mult, code = batch(t, Ws, Hs, fs, R, K, dev)
+                q0np = np.stack([iq.dequant(t, f).reshape(R, K) for f in fs])
+                self.assertTrue(np.array_equal(fr.recon(mult, code).cpu().numpy().astype(np.float64), q0np), f"{t}: recon != iq.dequant")
+                torch.cuda.synchronize(); t0 = time.time()
+                Q1, moves, obj_log = fr.run(W, Hf, mult, code, 1, sweeps=SWEEPS)
+                torch.cuda.synchronize(); t_fast = time.time() - t0
+                for e in range(E):
+                    f1r, mvr, olr = ref_out[e]
+                    f1f, _, _ = self.check_codes(t, code[e], fs[e], Q1[e], R, K)
+                    self.assertTrue(iq.scales_equal(t, f1f, fs[e]), f"{t}: scale fields changed")
+                    agree = (f1r["k"] == f1f["k"]).mean()
+                    print(f"{t:7s} e{e}: obj ref {['%.5g' % x for x in olr]} fst {['%.5g' % x for x in obj_log[e][0]]} "
+                          f"moves ref {mvr} fst {moves[e][0]} agree {agree:.5f} ratio {obj_log[e][0][-1] / olr[-1]:.6f}")
+                    self.check_objective(t, olr, obj_log[e][0])
+                    self.assertGreaterEqual(agree, MIN_IDX_AGREE, f"{t}: level agreement {agree:.5f}")
+                print(f"{t}: ref {t_ref:.2f}s for {E} x [{R},{K}], fast {t_fast:.2f}s", flush=True)
 
     # ---- IQ2_XXS / IQ2_XS / IQ3_XXS (parity signs)
     def parity(self, t, margin=0.0):

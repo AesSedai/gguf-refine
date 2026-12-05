@@ -1,8 +1,10 @@
 # gguf-refine
 
-Hessian-refined GGUF quantization: the same stock IQ block formats (the output loads in unmodified llama.cpp), with
+Hessian-refined GGUF quantization: the same stock block formats (the output loads in unmodified llama.cpp), with
 codewords chosen to minimise tr((Q-W) H (Q-W)^T) under calibration activations and the stock scales fixed; plus
-per-tensor type allocation and KLD evaluation against a native reference.
+per-tensor type allocation and KLD evaluation against a native reference. Refinable types: the IQ vector types
+(IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S) and the scalar types (Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q2_K, Q3_K,
+Q4_K, Q5_K, Q6_K, IQ4_NL, IQ4_XS, MXFP4).
 
 Kimi-K3.1-Pro, all 92 MoE layers refined (experts IQ2_XXS, non-experts Q6_K, 701 GiB), against an identically built
 stock file: combined c8192 KLD 0.0675 -> 0.0493 (-27%, 20/20 chunks; -25% on tokens with no overlap with the
@@ -54,7 +56,7 @@ Each script lists its environment variables (model directory, capture root, imat
 | `ggufrefine/refine/engine.py` | FastRefiner: batched coordinate descent with Triton kernels; model-independent |
 | `ggufrefine/refine/problem.py` | Group (tensors sharing one input / Hessian), stock-code sources (GGUF, or quantizer + imatrix) |
 | `ggufrefine/refine/driver.py` | resumable batched refinement of one layer's groups; npy or direct-to-GGUF output |
-| `ggufrefine/quant/` | IQ block codecs (`codes.py`); Triton kernels per codebook family (`kernels/`); ggml quantizer via ctypes |
+| `ggufrefine/quant/` | IQ block codecs (`codes.py`), scalar-type codecs (`scalar.py`); Triton kernels per codebook family (`kernels/`); ggml quantizer via ctypes |
 | `ggufrefine/ggufio.py` | tensor table, per-expert reads, dequantized weights, imatrix rows, verified in-place writes |
 | `ggufrefine/fold.py`, `patch.py` | fold `<tensor>-e<E>.npy` outputs into a GGUF in place; in-place patch with backup / revert |
 | `ggufrefine/capture/` | Gram storage format and merger; ggml-graph capture (`ggml.py`), routed-expert capture (`moe.py`), fp32 transformers reference (`hf.py`), capture comparison (`compare.py`) |

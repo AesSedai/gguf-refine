@@ -25,7 +25,7 @@ from ggufrefine.quant import codes as iq, ggml as gq  # noqa: E402
 from gguf import GGMLQuantizationType as QT, GGUFWriter  # noqa: E402
 from gguf.quants import dequantize  # noqa: E402
 
-TYPES = ("IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ3_XXS", "IQ3_S", "IQ1_S", "IQ1_M")
+TYPES = ("IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ3_XXS", "IQ3_S", "IQ1_S", "IQ1_M") + iq.SCALAR
 rng = np.random.default_rng(0)
 
 
@@ -46,7 +46,17 @@ class Codecs(unittest.TestCase):
                 deq = dequantize(raw.reshape(W.shape[0], -1), getattr(QT, t)).reshape(W.shape).astype(np.float32)
                 mult, code = en.fields_to_dev(t, f, *W.shape)
                 gs = iq.SPEC[t]["gsize"]
-                if t in iq.IQ1:
+                if t in iq.SCALAR:                                            # mult * LV[k] + off per sub-block
+                    sub = iq.SPEC[t]["sub"]
+                    lv = iq.SPEC[t]["levels"][code]
+                    rec = (np.repeat(mult[..., 0], sub, axis=1) * lv) + np.repeat(mult[..., 1], sub, axis=1)
+                    # a random level change keeps every scale bit and decodes as the codec says
+                    f3 = en.code_to_fields(t, torch.from_numpy(rng.integers(0, len(iq.SPEC[t]["levels"]), code.shape)), f)
+                    r3 = iq.pack(t, f3)
+                    self.assertTrue(iq.scales_equal(t, f3, f), "scale bits changed by a level change")
+                    d3 = dequantize(r3.reshape(W.shape[0], -1), getattr(QT, t)).reshape(W.shape).astype(np.float32)
+                    self.assertTrue(np.array_equal(iq.dequant(t, f3).reshape(W.shape).astype(np.float32), d3), "level change")
+                elif t in iq.IQ1:
                     g = iq.grid(t)                                            # m * (grid[idx] + delta)
                     idx, neg = code & 2047, (code >> 11).astype(bool)
                     rec = (g[idx] + np.where(neg, -iq.IQ1_DELTA, iq.IQ1_DELTA)[..., None]) * mult[..., None]

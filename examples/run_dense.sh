@@ -229,9 +229,12 @@ mapfile -t LAYERS <<< "$lay"
 nl=${#LAYERS[@]}
 [ -n "$lay" ] && [ "$nl" -gt 0 ] || fail "refine: no numbered layers in $G/index.json"
 NSH=$(( nl < 8 ? nl : 8 ))
+OTHER=$($PY -c "import json, sys; print(','.join(l for l in json.load(open(sys.argv[1]))['layers'] if not l.isdigit()))" "$G/index.json") \
+    || fail "refine: cannot read $G/index.json"
 refine_job() {
-    local k=$1 a=${LAYERS[$((nl * $1 / NSH))]} b=${LAYERS[$((nl * ($1 + 1) / NSH - 1))]}
-    $PY -u -m ggufrefine.models.dense --gguf "$M" --grams "$G" --stock "$S" --seed "$seed" --layers "$a-$b" \
+    local k=$1 a=${LAYERS[$((nl * $1 / NSH))]} b=${LAYERS[$((nl * ($1 + 1) / NSH - 1))]} other=()
+    [ "$k" -eq $((NSH - 1)) ] && [ -n "$OTHER" ] && other=(--other "$OTHER")   # output etc. with the last shard
+    $PY -u -m ggufrefine.models.dense --gguf "$M" --grams "$G" --stock "$S" --seed "$seed" --layers "$a-$b" "${other[@]}" \
         --allow-empty --write-gguf "$R" --results "$R.journal/shard$k.jsonl" > "$L/refine-s$seed-shard$k.log" 2>&1
 }
 for seed in "${SEED[@]}"; do
