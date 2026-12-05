@@ -9,6 +9,7 @@ import concurrent.futures as cf
 import hashlib
 import json
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -105,6 +106,31 @@ class Gguf:
     def close(self):
         for fd in [self.fd, *self.orig.values()]:
             os.close(fd)
+
+
+class SplitGguf:
+    """Gguf over every shard of a split GGUF (<stem>-00001-of-0000N.gguf; any other path: that file alone), with the
+    same info / expert / weights / close"""
+
+    def __init__(self, path):
+        m = re.match(r"(.*)-00001-of-(\d{5})\.gguf$", str(path))
+        paths = sorted(Path(path).parent.glob(f"{Path(m.group(1)).name}-0*-of-{m.group(2)}.gguf")) if m else [Path(path)]
+        if m and len(paths) != int(m.group(2)):
+            raise FileNotFoundError(f"{path}: {len(paths)} of {int(m.group(2))} shards found")
+        self.path = Path(path)
+        self.parts = [Gguf(p) for p in paths]
+        self.of = {n: g for g in self.parts for n in g.info}
+        self.info = {n: g.info[n] for n, g in self.of.items()}
+
+    def expert(self, name, e=0):
+        return self.of[name].expert(name, e)
+
+    def weights(self, name, e=0):
+        return self.of[name].weights(name, e)
+
+    def close(self):
+        for g in self.parts:
+            g.close()
 
 
 class Imatrix:
