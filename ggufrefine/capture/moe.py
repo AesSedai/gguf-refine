@@ -61,13 +61,15 @@ def cuda_view(t, dtype, shape):
 
 
 def model_experts(llama_args):
-    """-> {layer: n_expert} from the -m GGUF's expert tensors"""
+    """-> {layer: n_expert} from the -m GGUF's expert tensors, MTP layers (blk.N.nextn.*) left out: a decode does not
+    run them"""
     m = llama_args[llama_args.index("-m") + 1] if "-m" in llama_args else llama_args[llama_args.index("--model") + 1]
     g = ggufio.SplitGguf(m)
+    mtp = {int(n.split(".")[1]) for n in g.info if re.match(r"blk\.\d+\.nextn\.", n)}
     out = {}
     for n, ti in g.info.items():
         x = EXPS.match(n)
-        if x:
+        if x and int(x.group(1)) not in mtp:
             out[int(x.group(1))] = ti.n_experts
     g.close()
     return out
