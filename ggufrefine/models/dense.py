@@ -3,8 +3,8 @@ weights from a GGUF of the reference precision, stock codes read from the untouc
 
 Groups: each Gram input group (tensors that read one input) becomes one refine group when its tensors have equal row
 counts and types (gate + up), else one group per tensor sharing that Hessian (q / k / v).
-Types: each tensor keeps the type the stock file has (a llama-quantize preset mixes types); tensors whose type is not
-refinable (Q4_K, Q6_K, ...) are left as they are. --type / --types instead refine to other types, with stock codes
+Types: each tensor keeps the type the stock file has (a llama-quantize preset mixes types); every IQ, K-quant and legacy
+scalar type is refinable (engine.REFINABLE; F16 / BF16 / F32 and TQ types are left as they are). --type / --types instead refine to other types, with stock codes
 requantized from the reference weights and --imatrix (quant.ggml: CUDA, CPU for types it lacks; output with --out only). Hessians:
 H = sum_t x_t x_t^T of the train and test splits (<grams>/{train,test}/layer-<L>/). A layer is refined in one driver
 call. Fails if the requested layers hold nothing to refine.
@@ -67,7 +67,7 @@ class GramSplits:
         return self.cache[g]
 
 
-REFINABLE = ("IQ2_S", "IQ3_S") + tuple(engine.GATED)
+REFINABLE = tuple(engine.REFINABLE)
 
 
 def groups(layer, splits, info, only=None, type_of=None):
@@ -118,12 +118,16 @@ def main(argv=None):
     ap.add_argument("--types", default="", help="per role, e.g. attn_q=IQ2_XS,ffn_down=IQ3_XXS (overrides --type)")
     ap.add_argument("--only", default="", help="comma list of roles to refine (default: all captured)")
     ap.add_argument("--layers", default="", help="e.g. 0-47 (default: every captured layer)")
+    ap.add_argument("--other", default="", help="captured groups outside the numbered layers to refine as well, after them "
+                    "(e.g. output); comma list, or 'all'")
     ap.add_argument("--write-gguf", type=Path, default=None, help="stock GGUF of the same recipe, refined in place")
     ap.add_argument("--out", type=Path, default=None, help="or write <tensor>-e0.npy here")
     ap.add_argument("--results", type=Path, required=True)
     ap.add_argument("--lam", type=float, default=1.0)
     ap.add_argument("--sweeps", type=int, default=8)
     ap.add_argument("--seed", type=int, default=0, help="visit-order seed")
+    ap.add_argument("--noise", default="", help="SCALE:NOISY:CLEAN annealed target noise, e.g. 0.25:24:8 (default: greedy)")
+    ap.add_argument("--noise-roles", default="*", help="comma list of group keys the noise applies to (default: all)")
     ap.add_argument("--quant-threads", type=int, default=16)
     ap.add_argument("--allow-empty", action="store_true", help="exit 0 when the requested layers hold nothing to "
                     "refine (a shard of a larger run, whose caller checks the total)")
@@ -166,15 +170,23 @@ def main(argv=None):
         unscheduled = sorted(f"{n} {t}" for n, t in stock_types.items() if t in REFINABLE and n in other)
         if uncaptured:
             print(f"refinable-type tensors without Grams (left stock): {', '.join(uncaptured)}", flush=True)
-        if unscheduled:
-            print(f"refinable-type tensors with Grams outside the numbered layers, not refined by this adapter "
-                  f"(left stock): {', '.join(unscheduled)}", flush=True)
+        if unscheduled and not a.other:
+            print(f"refinable-type tensors with Grams outside the numbered layers, left stock (refine them with "
+                  f"--other): {', '.join(unscheduled)}", flush=True)
     sink = driver.GgufSink(a.write_gguf) if a.write_gguf else (driver.NpySink(a.out) if a.out else None)
-    s = driver.Settings(lam=a.lam, sweeps=a.sweeps, seed=a.seed, batch=1, loaders=1, prefetch=1, tag={"split": "grams", **({"seed": a.seed} if a.seed else {})})   # one loader: GramSplits caches one layer
+    s = driver.Settings(lam=a.lam, sweeps=a.sweeps, seed=a.seed, noise=a.noise,
+                        noise_groups=tuple(a.noise_roles.split(",")) if a.noise else (), batch=1, loaders=1, prefetch=1, tag={"split": "grams", **({"seed": a.seed} if a.seed else {})})   # one loader: GramSplits caches one layer
     layers = splits.layers()
     if a.layers:
         lo, hi = map(int, a.layers.split("-"))
         layers = [L for L in layers if lo <= L <= hi]
+    if a.other:
+        avail = splits.other_layers()
+        extra = avail if a.other == "all" else a.other.split(",")
+        missing = [o for o in extra if o not in avail]
+        if missing:
+            ap.error(f"--other {missing}: no such captured group (have {avail})")
+        layers = layers + extra
     t0, n_ref = time.time(), 0
     for i, L in enumerate(layers):
         gs, src = groups(L, splits, info, only, type_of)
