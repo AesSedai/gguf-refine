@@ -3,21 +3,32 @@ Needs two internal hooks: llama_internal_set_weight_allocator (per-expert CUDA b
 only pays the size difference) and node_src_type in the CUDA graph cache (a tensor retyped in place
 keeps data/ne/nb, so the graph must be re-captured on a type change).
 
-diff --git a/tools/CMakeLists.txt b/tools/CMakeLists.txt
-index 57d53df25..e1b4b83c5 100644
---- a/tools/CMakeLists.txt
-+++ b/tools/CMakeLists.txt
-@@ -20,6 +22,8 @@ else()
-     add_subdirectory(llama-bench)
-     add_subdirectory(completion)
-     add_subdirectory(perplexity)
-+    add_subdirectory(kld-swap)
-+    add_subdirectory(perplexity-fast)
-     add_subdirectory(quantize)
-     if (LLAMA_BUILD_SERVER)
-         # the chat app lives in ui/apps/chat, outside tools/
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+index fbac41fdb..bd01ca7e0 100644
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -3163,6 +3163,7 @@ static bool ggml_cuda_graph_update_required(ggml_backend_cuda_context * cuda_ctx
+         for (int j = 0; j < GGML_MAX_SRC; ++j) {
+             if (cgraph->nodes[i]->src[j]) {
+                 prop.node_src_data_ptrs[j] = cgraph->nodes[i]->src[j]->data;
++                prop.node_src_type[j]      = cgraph->nodes[i]->src[j]->type;
+                 memcpy(prop.node_src_ne[j], cgraph->nodes[i]->src[j]->ne, sizeof(prop.node_src_ne[j]));
+                 memcpy(prop.node_src_nb[j], cgraph->nodes[i]->src[j]->nb, sizeof(prop.node_src_nb[j]));
+             }
+diff --git a/ggml/src/ggml-cuda/graph.cuh b/ggml/src/ggml-cuda/graph.cuh
+index bb51ef9be..e35895be8 100644
+--- a/ggml/src/ggml-cuda/graph.cuh
++++ b/ggml/src/ggml-cuda/graph.cuh
+@@ -59,6 +59,7 @@ struct ggml_cuda_graph {
+         void *   node_src_data_ptrs[GGML_MAX_SRC];
+         int64_t  node_src_ne[GGML_MAX_SRC][GGML_MAX_DIMS];
+         size_t   node_src_nb[GGML_MAX_SRC][GGML_MAX_DIMS];
++        ggml_type node_src_type[GGML_MAX_SRC]; // a source can change type in place (same data, ne and nb)
+     };
+     std::vector<node_properties> node_props;
+ 
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index ac5266a42..fdbe49469 100644
+index 4de6e71c1..8b83fc6a6 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
 @@ -24,6 +24,7 @@
@@ -28,7 +39,7 @@ index ac5266a42..fdbe49469 100644
  
  #include <algorithm>
  #include <cassert>
-@@ -40,6 +41,12 @@
+@@ -41,6 +42,12 @@
  #include <string>
  #include <vector>
  
@@ -41,7 +52,7 @@ index ac5266a42..fdbe49469 100644
  static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params & params) {
      switch (arch) {
          case LLM_ARCH_CLIP:
-@@ -2095,7 +2107,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -2064,7 +2071,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
                      bufs.emplace_back(buf);
                  }
              }
@@ -50,30 +61,6 @@ index ac5266a42..fdbe49469 100644
              ggml_backend_buffer_t buf;
              if (ml.no_alloc) {
                  buf = ggml_backend_buft_alloc_buffer(buft, /*size =*/ 0); // dummy buffer
-diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index a2db28ade..f561f35fc 100644
---- a/ggml/src/ggml-cuda/ggml-cuda.cu
-+++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -3376,6 +3420,7 @@ static bool ggml_cuda_graph_update_required(ggml_backend_cuda_context * cuda_ctx
-         for (int j = 0; j < GGML_MAX_SRC; ++j) {
-             if (cgraph->nodes[i]->src[j]) {
-                 prop.node_src_data_ptrs[j] = cgraph->nodes[i]->src[j]->data;
-+                prop.node_src_type[j]      = cgraph->nodes[i]->src[j]->type;
-                 memcpy(prop.node_src_ne[j], cgraph->nodes[i]->src[j]->ne, sizeof(prop.node_src_ne[j]));
-                 memcpy(prop.node_src_nb[j], cgraph->nodes[i]->src[j]->nb, sizeof(prop.node_src_nb[j]));
-             }
-diff --git a/ggml/src/ggml-cuda/graph.cuh b/ggml/src/ggml-cuda/graph.cuh
-index 7b9c27789..5f5d86c24 100644
---- a/ggml/src/ggml-cuda/graph.cuh
-+++ b/ggml/src/ggml-cuda/graph.cuh
-@@ -59,6 +59,7 @@ struct ggml_cuda_graph {
-         void *   node_src_data_ptrs[GGML_MAX_SRC];
-         int64_t  node_src_ne[GGML_MAX_SRC][GGML_MAX_DIMS];
-         size_t   node_src_nb[GGML_MAX_SRC][GGML_MAX_DIMS];
-+        ggml_type node_src_type[GGML_MAX_SRC]; // a source can change type in place (same data, ne and nb)
-     };
-     std::vector<node_properties> node_props;
- 
 diff --git a/src/llama-weight-alloc.h b/src/llama-weight-alloc.h
 new file mode 100644
 index 000000000..c2ba3c427
@@ -92,6 +79,19 @@ index 000000000..c2ba3c427
 +// Return true with model-owned buffers, or false to use the normal allocator.
 +using llama_weight_allocator = std::function<bool(ggml_context *, ggml_backend_buffer_type_t, std::vector<ggml_backend_buffer_ptr> &)>;
 +LLAMA_API void llama_internal_set_weight_allocator(llama_weight_allocator alloc);
+diff --git a/tools/CMakeLists.txt b/tools/CMakeLists.txt
+index 57d53df25..c662a9284 100644
+--- a/tools/CMakeLists.txt
++++ b/tools/CMakeLists.txt
+@@ -20,6 +20,8 @@ else()
+     add_subdirectory(llama-bench)
+     add_subdirectory(completion)
+     add_subdirectory(perplexity)
++    add_subdirectory(kld-swap)
++    add_subdirectory(perplexity-fast)
+     add_subdirectory(quantize)
+     if (LLAMA_BUILD_SERVER)
+         # the chat app lives in ui/apps/chat, outside tools/
 diff --git a/tools/kld-swap/CMakeLists.txt b/tools/kld-swap/CMakeLists.txt
 new file mode 100644
 index 000000000..8bda11b64

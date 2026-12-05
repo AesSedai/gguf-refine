@@ -1,4 +1,5 @@
 diff --git a/tools/capture/capture.cpp b/tools/capture/capture.cpp
+index 8d996dd48..80d0c7a68 100644
 --- a/tools/capture/capture.cpp
 +++ b/tools/capture/capture.cpp
 @@ -34,6 +34,7 @@ typedef struct {

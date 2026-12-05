@@ -1,5 +1,21 @@
 llama-imatrix: bucket routed rows by expert and accumulate experts in parallel (OpenMP).
 
+diff --git a/tools/imatrix/CMakeLists.txt b/tools/imatrix/CMakeLists.txt
+index 361c4577d..9af963c44 100644
+--- a/tools/imatrix/CMakeLists.txt
++++ b/tools/imatrix/CMakeLists.txt
+@@ -3,6 +3,11 @@ add_executable(${TARGET} imatrix.cpp)
+ target_link_libraries(${TARGET} PRIVATE llama-common llama ${CMAKE_THREAD_LIBS_INIT})
+ target_compile_features(${TARGET} PRIVATE cxx_std_17)
+ 
++find_package(OpenMP)
++if(OpenMP_CXX_FOUND)
++    target_link_libraries(${TARGET} PRIVATE OpenMP::OpenMP_CXX)
++endif()
++
+ if(LLAMA_TOOLS_INSTALL)
+     install(TARGETS ${TARGET} RUNTIME)
+ endif()
 diff --git a/tools/imatrix/imatrix.cpp b/tools/imatrix/imatrix.cpp
 index 7abd83ead..fa73a86bf 100644
 --- a/tools/imatrix/imatrix.cpp
@@ -69,19 +85,3 @@ index 7abd83ead..fa73a86bf 100644
          if (!all_finite(e.values.data(), e.values.size())) {
              LOG_ERR("%s: non-finite values detected in %s\n", __func__, wname.c_str());
              exit(1);
-diff --git a/tools/imatrix/CMakeLists.txt b/tools/imatrix/CMakeLists.txt
-index 361c4577d..9af963c44 100644
---- a/tools/imatrix/CMakeLists.txt
-+++ b/tools/imatrix/CMakeLists.txt
-@@ -3,6 +3,11 @@ add_executable(${TARGET} imatrix.cpp)
- target_link_libraries(${TARGET} PRIVATE llama-common llama ${CMAKE_THREAD_LIBS_INIT})
- target_compile_features(${TARGET} PRIVATE cxx_std_17)
- 
-+find_package(OpenMP)
-+if(OpenMP_CXX_FOUND)
-+    target_link_libraries(${TARGET} PRIVATE OpenMP::OpenMP_CXX)
-+endif()
-+
- if(LLAMA_TOOLS_INSTALL)
-     install(TARGETS ${TARGET} RUNTIME)
- endif()
