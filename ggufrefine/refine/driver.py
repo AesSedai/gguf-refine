@@ -37,7 +37,7 @@ class Settings:
     sweeps: int = 8
     seed: int = 0                    # visit-order seed of the refiner (record it in tag when not 0)
     noise: str = ""                  # "SCALE:NOISY:CLEAN" annealed target noise, for the groups in noise_groups
-    noise_groups: tuple = ()
+    noise_groups: tuple = ()          # group keys the noise applies to; "*" = every group
     gate: str = "auto"               # auto | on | exact | off
     gate_margin: float = 0.0
     refresh: str = "fp32"            # fp32 | ozaki
@@ -116,6 +116,8 @@ class GgufSink:
 
 
 def _gate_level(s, t):
+    if t in en.SCALAR:                                                        # kernels.scalar always applies the fp32 gate
+        return 1
     if s.gate == "auto":
         return int(t in en.GATED)
     return {"on": 1, "exact": 2, "off": 0}[s.gate]
@@ -151,7 +153,7 @@ def _done(results, layer, groups, types, s, output):
         for g in groups:
             t = types[g.key]
             gl = _gate_level(s, t)
-            nz = s.noise if g.key in s.noise_groups else ""
+            nz = s.noise if (g.key in s.noise_groups or "*" in s.noise_groups) else ""
             for name in g.tensors:
                 m = r.get(name)
                 if not (m and m.get("type") == t and m.get("gate", False) == gl and (not gl or m.get("gate_margin") == s.gate_margin)
@@ -175,7 +177,7 @@ def refine_layer(layer, groups, types, weights, hessians, stock, settings, resul
     for g in groups:
         if g.n_experts != E_all or g.layer != layer:
             raise ValueError(f"group {g.key}: layer {g.layer} / {g.n_experts} experts, driver call is layer {layer} / {E_all}")
-        if types[g.key] not in ("IQ2_S", "IQ3_S") + en.GATED:
+        if types[g.key] not in en.REFINABLE:
             raise ValueError(f"group {g.key}: type {types[g.key]} is not refinable")
         if len(g.tensors) != len(g.rows) or len(set(g.rows)) != 1 or g.K % 256:
             raise ValueError(f"group {g.key}: stacked tensors need one row count each, all equal, and K % 256 == 0")
@@ -234,7 +236,7 @@ def refine_layer(layer, groups, types, weights, hessians, stock, settings, resul
         if q1 is not None:                                                    # verify_codes: the stored bytes ARE the refined Q
             f2 = iq.unpack(t, arr)
             assert np.array_equal(iq.pack(t, f2), arr), f"{name} e{e}: repack round-trip differs"
-            assert np.array_equal(f2["d_raw"], f0["d_raw"]) and np.array_equal(f2["scales"], f0["scales"]), f"{name} e{e}: d/scales changed"
+            assert iq.scales_equal(t, f2, f0), f"{name} e{e}: d/scales changed"
             gg = dequantize(arr.reshape(q1.shape[0], -1), getattr(QT, t)).reshape(q1.shape).astype(np.float32)
             assert int((gg != q1).sum()) == 0, f"{name} e{e}: gguf dequant != refined reconstruction"
         return name, e, arr
@@ -294,7 +296,7 @@ def refine_layer(layer, groups, types, weights, hessians, stock, settings, resul
             if s.shadow_rows and (rf.parity or rf.iq1):
                 srows = torch.from_numpy(np.sort(np.random.default_rng(1000 + bi).choice(W.shape[1], s.shadow_rows, replace=False))).to(dev)
                 sh = en.ShadowCheck(W, Hf, srows, 8 // rf.gs)
-            nz = s.noise if g.key in s.noise_groups else ""
+            nz = s.noise if (g.key in s.noise_groups or "*" in s.noise_groups) else ""
             sweeps_g, sched = s.sweeps, None
             if nz:
                 s0, Tn, Cn = float(nz.split(":")[0]), int(nz.split(":")[1]), int(nz.split(":")[2])

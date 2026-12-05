@@ -23,11 +23,15 @@ Parity-sign types (7 stored sign bits per 8 weights; ksigns_iq2xs[s7] = s7 | par
 IQ1 types (no sign bits; grid values in {-1, 0, 1}, 2048 8-dim rows, plus a +-0.125 delta): see the
 IQ1_S / IQ1_M section at the end. Fields: d, d_raw, scales, idx (11 bits per 8-weight group),
 delta [n, 32] bool per group (True = -0.125); w = d * (2s+1) * (grid[idx][pos] + delta).
+
+Scalar types (Q4_0 .. Q8_0, Q2_K .. Q6_K, IQ4_NL, IQ4_XS, MXFP4; one level per weight): quant.scalar, dispatched from
+unpack / pack / dequant here. Fields: k [n, 256], ms [n, nsub, 2] (mult, off), raw.
 """
 import numpy as np
 
 from .. import paths  # noqa: F401  (puts the native gguf-py first on sys.path)
 from gguf.quants import IQ1_S, IQ2_S, IQ2_XS, IQ2_XXS, IQ3_S, IQ3_XXS  # noqa: E402
+from . import scalar as _sc  # noqa: E402
 
 QK = 256
 SPEC = {
@@ -41,6 +45,8 @@ SPEC = {
 }
 PARITY = ("IQ2_XXS", "IQ2_XS", "IQ3_XXS")
 IQ1 = ("IQ1_S", "IQ1_M")
+SCALAR = _sc.SCALAR
+SPEC.update(_sc.SPEC)
 IQ1_DELTA = np.float32(0.125)                                                 # IQ1S_DELTA == IQ1M_DELTA (ggml-common.h)
 KSIGNS = np.frombuffer(IQ2_XXS.ksigns, np.uint8)                              # == ksigns_iq2xs (ggml-common.h)
 
@@ -84,6 +90,8 @@ def unpack(t, blocks):
     """blocks [n, nbytes] uint8 -> dict of fields"""
     s = SPEC[t]
     assert blocks.shape[1] == s["nbytes"], blocks.shape
+    if t in SCALAR:
+        return _sc.unpack(t, blocks)
     if t in IQ1:
         return _unpack_iq1(t, blocks)
     if t in PARITY:
@@ -100,6 +108,8 @@ def unpack(t, blocks):
 
 def pack(t, f):
     s = SPEC[t]
+    if t in SCALAR:
+        return _sc.pack(t, f)
     if t in IQ1:
         return _pack_iq1(t, f)
     if t in PARITY:
@@ -119,6 +129,8 @@ def pack(t, f):
 
 def dequant(t, f):
     s = SPEC[t]
+    if t in SCALAR:
+        return _sc.dequant(t, f)
     if t in IQ1:                                                              # dl * (grid + delta), dl = d * (2s+1) in f32
         dl = np.repeat(f["d"][:, None] * scale_mult(t, f["scales"]), s["sub"], axis=1)    # [n, 256] f32
         val = grid(t)[f["idx"].astype(np.int64)] + np.where(f["delta"], -IQ1_DELTA, IQ1_DELTA)[..., None]
@@ -127,6 +139,13 @@ def dequant(t, f):
     mag = g.reshape(-1, QK)
     sub = np.repeat(scale_mult(t, f["scales"]), s["sub"], axis=1)            # [n, 256]
     return f["d"][:, None] * sub * mag * np.where(f["signs"], -1.0, 1.0)
+
+
+def scales_equal(t, f, f0):
+    """True when fields f keep every scale field of f0 (refinement only changes codes)"""
+    if t in SCALAR:
+        return _sc.fixed_equal(t, pack(t, f), f0["raw"])
+    return np.array_equal(f["d_raw"], f0["d_raw"]) and np.array_equal(f["scales"], f0["scales"])
 
 
 def _u32(b):

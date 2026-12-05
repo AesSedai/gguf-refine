@@ -422,3 +422,54 @@ class IQ1Refiner:
         out["idx"] = (c & 2047).astype(np.uint16).reshape(f["idx"].shape)
         out["delta"] = (c >> 11).astype(bool).reshape(f["delta"].shape)
         return out, moves
+
+
+class ScalarRefiner:
+    """Scalar types (quant.scalar): w = mult * LV[k] + off per weight. Per column j of the visit order, exhaustive over
+    the levels with the exact float64 change delta = a d^2 - 2 d g (a = Hf[j, j], g the exact float64 gradient); the
+    best level is taken iff delta < -thr * (a d^2 + 2 |d g|) (thr = the engine's fp32 gate bound, so both accept the
+    same moves up to rounding), then g -= d Hf[j, :]. Candidate values are computed in float32 exactly as the codec."""
+
+    def __init__(self, t, dev, thr=4e-6):
+        self.t, self.dev, self.thr = t, dev, thr
+        self.LV = torch.from_numpy(np.ascontiguousarray(iq.SPEC[t]["levels"], np.float32)).to(dev)
+
+    def run(self, W, f, Hf, sweeps=8, seed=0):
+        dev, t = self.dev, self.t
+        R, K = W.shape
+        sub = iq.SPEC[t]["sub"]
+        k = torch.from_numpy(f["k"].astype(np.int64)).to(dev).reshape(R, K)
+        ms = torch.from_numpy(np.ascontiguousarray(f["ms"], np.float32)).to(dev).reshape(R, K // sub, 2)
+        Wt = torch.from_numpy(W).to(dev).double()
+        H = Hf.double()
+        Q = ((ms[..., 0].repeat_interleave(sub, 1) * self.LV[k]) + ms[..., 1].repeat_interleave(sub, 1)).double()
+        rng = np.random.default_rng(seed)
+        perms = [rng.permutation(K) for _ in range(sweeps)]
+        self.obj_log = [objective(Wt - Q, H)]
+        moves = []
+        for sw in range(sweeps):
+            g = (Wt - Q) @ H
+            mv = 0
+            for j in perms[sw]:
+                j = int(j)
+                m, o = ms[:, j // sub, 0], ms[:, j // sub, 1]
+                u = ((m[:, None] * self.LV[None, :]) + o[:, None]).double()      # [R, NL]
+                v, gj, a = Q[:, j], g[:, j], H[j, j]
+                dd = u - v[:, None]
+                S = a * dd * dd - 2 * dd * gj[:, None]
+                best = S.argmin(1)                                             # lowest index on ties
+                d = dd.gather(1, best[:, None])[:, 0]
+                Sb = S.gather(1, best[:, None])[:, 0]
+                ok = Sb < -self.thr * (a * d * d + 2 * (d * gj).abs())
+                d = torch.where(ok, d, torch.zeros_like(d))
+                Q[:, j] += d
+                k[:, j] = torch.where(ok, best, k[:, j])
+                g -= d[:, None] * H[j][None, :]
+                mv += int(ok.sum())
+            moves.append(mv)
+            self.obj_log.append(objective(Wt - Q, H))
+            if mv == 0:
+                break
+        out = dict(f)
+        out["k"] = k.cpu().numpy().astype(np.uint16).reshape(f["k"].shape)
+        return out, moves

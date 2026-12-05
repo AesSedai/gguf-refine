@@ -2,7 +2,8 @@
 
 FastRefiner.run(W, Hf, mult, code, nmat): coordinate descent over the codewords of E stacked problems [E, Rt, K]
 against per-problem Hessians Hf [E, K, K], minimising tr((Q - W) Hf (Q - W)^T) with the scales fixed at their stock
-values. Supported: IQ2_S, IQ3_S, the parity-sign types IQ2_XXS / IQ2_XS / IQ3_XXS, IQ1_S / IQ1_M. Model-independent:
+values. Supported: IQ2_S, IQ3_S, the parity-sign types IQ2_XXS / IQ2_XS / IQ3_XXS, IQ1_S / IQ1_M, and the scalar types of
+quant.scalar (Q4_0 / Q4_1 / Q5_0 / Q5_1 / Q8_0, Q2_K .. Q6_K, IQ4_NL / IQ4_XS, MXFP4). Model-independent:
 callers supply W, H and the stock codes. The fp64 reference implementations are in tests/gpu/reference.py.
 
 Execution
@@ -21,6 +22,8 @@ Items and moves
   IQ1_S / IQ1_M   one 8-weight group, values m * (grid[idx] + delta). IQ1_M searches grid x delta jointly; IQ1_S keeps
                   each 32-weight sub-block's shared delta and searches the grid. flip=True adds a per-sweep pass over
                   the sub-blocks that negates the shared delta and re-picks its 4 grid indices.
+  scalar types    one weight column; exhaustive over the type's levels mult * LV[k] + off (kernels.scalar), always
+                  gated (fp32 rounding bound). mult holds (mult, off) per sub-block: [E, Rt, K / sub, 2].
 
 Acceptance: a move is taken when its fp32 score gain exceeds tol * |cur|. The accept gate (default on for the parity
 and IQ1 types) rechecks each accepted move in the direct form delta = d A d - 2 d.g with a rounding bound and drops
@@ -33,6 +36,7 @@ import torch
 from ..quant import codes as iq
 from ..quant.kernels import free_sign as kn
 from ..quant.kernels import parity_sign as kp
+from ..quant.kernels import scalar as ks
 from ..quant.kernels import ternary as k1
 
 torch.backends.cuda.matmul.allow_tf32 = False
@@ -45,12 +49,21 @@ KCFG = {"IQ3_S": dict(BR=64, BC=128, CH=32, warps=4, BSZ=128),
         "IQ3_XXS": dict(BR=32, BC=32, BCS=32, CH=32, warps=4, BSZ=128, prec="ieee"),
         "IQ1_S": dict(BR=32, BC=32, CH=32, warps=4, BSZ=128, prec="ieee"),
         "IQ1_M": dict(BR=32, BC=32, CH=32, warps=4, BSZ=128, prec="ieee")}
+KCFG.update({t: dict(BR=32, BC=32, CH=32, warps=4, BSZ=128) for t in iq.SCALAR})
 GATED = iq.PARITY + iq.IQ1                                                    # types with the accept gate on by default
+SCALAR = iq.SCALAR                                                            # always gated inside kernels.scalar
+REFINABLE = ("IQ2_S", "IQ3_S") + GATED + SCALAR
 
 
 def fields_to_dev(t, f, R, K, dev=None):
     """iq.unpack fields of one [R, K] matrix -> (mult [R, NG] f32, code [R, NG] i32), on dev (numpy if dev is None)"""
     s = iq.SPEC[t]
+    if t in iq.SCALAR:                                                        # mult = (mult, off) per sub-block, code = k per weight
+        mult = np.ascontiguousarray(f["ms"].reshape(R, K // s["sub"], 2), np.float32)
+        code = np.ascontiguousarray(f["k"].astype(np.int32).reshape(R, K))
+        if dev is None:
+            return mult, code
+        return (torch.from_numpy(mult).to(dev, non_blocking=True), torch.from_numpy(code).to(dev, non_blocking=True))
     if t in iq.IQ1:                                                           # code = delta_neg << 11 | idx, one per 8-weight group
         mult = (f["d"][:, None] * iq.scale_mult(t, f["scales"])).astype(np.float32)
         mult = np.ascontiguousarray(np.repeat(mult, s["sub"] // 8, axis=1).reshape(R, K // 8))
@@ -76,6 +89,9 @@ def code_to_fields(t, code, f0):
     gs = iq.SPEC[t]["gsize"]
     c = (code.cpu().numpy() if torch.is_tensor(code) else np.asarray(code)).reshape(-1)
     out = dict(f0)
+    if t in iq.SCALAR:
+        out["k"] = c.astype(np.uint16).reshape(f0["k"].shape)
+        return out
     if t in iq.IQ1:
         out["idx"] = (c & 2047).astype(np.uint16).reshape(f0["idx"].shape)
         out["delta"] = (c >> 11).astype(bool).reshape(f0["delta"].shape)
@@ -252,7 +268,14 @@ class FastRefiner:
         self.gs = iq.SPEC[t]["gsize"]
         self.parity = t in iq.PARITY
         self.iq1 = t in iq.IQ1
+        self.scalar = t in iq.SCALAR
         self.cfg = dict(KCFG[t], **(cfg or {}))
+        self.timing = {}
+        self.gate_rejects = None
+        if self.scalar:
+            self.sub = iq.SPEC[t]["sub"]
+            self.LV = torch.from_numpy(np.ascontiguousarray(iq.SPEC[t]["levels"], np.float32)).to(dev)
+            return
         self.G = torch.from_numpy(iq.grid(t)).to(dev)
         if self.iq1:
             self.tabs = k1.iq1_tables(iq.grid(t), dev)
@@ -270,6 +293,9 @@ class FastRefiner:
         """exact dequant of device codes: [E, Rt, NG] -> [E, Rt, K]"""
         gs = self.gs
         E, Rt, NG = code.shape
+        if self.scalar:                                                       # mult * LV[k] + off, as gguf-py (no FMA)
+            ms = mult.repeat_interleave(self.sub, dim=2)                      # [E, Rt, K, 2]
+            return (ms[..., 0] * self.LV[code.long()]) + ms[..., 1]
         if self.iq1:                                                          # m * (grid + delta), exact in fp32
             return (self.tabs["GFULL"][code.long()] * mult[..., None]).reshape(E, Rt, NG * 8)
         mag = self.G[(code >> gs).long()]                                     # [E, Rt, NG, gs]
@@ -291,7 +317,10 @@ class FastRefiner:
         whole noisy-then-clean schedule runs in one call. Early stop applies only to sweeps with noisy=False. The last
         obj_log entry is always the clean objective under (W, Hf). schedule=None: every sweep on (W, Hf)."""
         dev, gs, cfg = self.dev, self.gs, self.cfg
-        gate = (1 if (self.parity or self.iq1) else 0) if gate is None else int(gate)    # 0 off, 1 fp32 gate, 2 fp64 gate
+        gate = (1 if (self.parity or self.iq1 or self.scalar) else 0) if gate is None else int(gate)   # 0 off, 1 fp32, 2 fp64
+        if self.scalar:
+            assert shadow is None and not flip, "scalar types: no shadow replay / flip pass"
+            gate = 1                                                          # the kernel always applies the fp32 gate
         E, Rt, K = W.shape
         Rm = Rt // nmat
         NG = K // gs
@@ -359,7 +388,10 @@ class FastRefiner:
                 HC = Hf.index_select(1, c)                                    # [E, BSZ, K] = Hf[C, :]
                 HCC = HC.index_select(2, c)                                   # [E, BSZ, BSZ]
                 GB = g.index_select(2, c)                                     # [E, Rt, BSZ]
-                if self.iq1:
+                if self.scalar:
+                    ks.launch_scalar_block(Q, GB, D, HCC, mult, code, acc, rej, act, grp[sw, b * NB:(b + 1) * NB], self.LV,
+                                           self.sub, Rm, cfg, margin)
+                elif self.iq1:
                     if shadow is not None:
                         shadow.before_block(Q, c, GB)
                     k1.launch_iq1_block(self.t, Q, GB, D, HCC, mult, code, acc, rej, act, grp[sw, b * NB:(b + 1) * NB],

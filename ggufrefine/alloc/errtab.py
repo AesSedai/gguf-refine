@@ -23,7 +23,7 @@ from ..refine import engine as en
 from gguf import GGMLQuantizationType as QT  # noqa: E402
 from gguf.quants import dequantize  # noqa: E402
 
-REFINED = ("IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ3_XXS", "IQ3_S", "IQ1_S", "IQ1_M")
+REFINED = tuple(en.REFINABLE)
 
 
 def log(msg):
