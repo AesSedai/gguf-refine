@@ -24,7 +24,7 @@ IQ1 types (no sign bits; grid values in {-1, 0, 1}, 2048 8-dim rows, plus a +-0.
 IQ1_S / IQ1_M section at the end. Fields: d, d_raw, scales, idx (11 bits per 8-weight group),
 delta [n, 32] bool per group (True = -0.125); w = d * (2s+1) * (grid[idx][pos] + delta).
 
-Scalar types (Q4_0 .. Q8_0, Q2_K .. Q6_K, IQ4_NL, IQ4_XS, MXFP4; one level per weight): quant.scalar, dispatched from
+Scalar types (Q4_0 .. Q8_0, Q1_0, Q2_0, Q2_K .. Q6_K, IQ4_NL, IQ4_XS, MXFP4, NVFP4; one level per weight): quant.scalar, dispatched from
 unpack / pack / dequant here. Fields: k [n, 256], ms [n, nsub, 2] (mult, off), raw.
 """
 import numpy as np

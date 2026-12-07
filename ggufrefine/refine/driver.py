@@ -179,8 +179,10 @@ def refine_layer(layer, groups, types, weights, hessians, stock, settings, resul
             raise ValueError(f"group {g.key}: layer {g.layer} / {g.n_experts} experts, driver call is layer {layer} / {E_all}")
         if types[g.key] not in en.REFINABLE:
             raise ValueError(f"group {g.key}: type {types[g.key]} is not refinable")
-        if len(g.tensors) != len(g.rows) or len(set(g.rows)) != 1 or g.K % 256:
-            raise ValueError(f"group {g.key}: stacked tensors need one row count each, all equal, and K % 256 == 0")
+        blk = iq.SPEC[types[g.key]].get("block", 256)                        # 32 for the 32-weight-block scalar types
+        if len(g.tensors) != len(g.rows) or len(set(g.rows)) != 1 or g.K % blk or g.rows[0] * g.K % 256:
+            raise ValueError(f"group {g.key}: stacked tensors need one row count each, all equal, K % {blk} == 0 "
+                             f"and rows * K % 256 == 0")
     experts = list(range(E_all)) if experts is None else list(experts)
     if any(not 0 <= e < E_all for e in experts):
         raise ValueError(f"experts outside 0..{E_all - 1}")

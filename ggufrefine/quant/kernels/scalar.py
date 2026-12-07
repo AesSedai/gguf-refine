@@ -1,4 +1,4 @@
-"""Triton kernel for the scalar types (quant.scalar: Q4_0 .. Q8_0, Q2_K .. Q6_K, IQ4_NL, IQ4_XS, MXFP4).
+"""Triton kernel for the scalar types (quant.scalar: Q4_0 .. Q8_0, Q1_0, Q2_0, Q2_K .. Q6_K, IQ4_NL, IQ4_XS, MXFP4, NVFP4).
 
 Same launch structure as kernels.free_sign: one launch walks one block of NB = BSZ columns of the per-sweep
 permutation for all rows of all E problems, keeping the in-block gradient exact, and the caller applies the deferred

@@ -13,6 +13,9 @@ bit-identical to gguf-py (off is the negated min product for the K types with mi
   Q8_0      32     34    32   int8(k)               d                       0
   IQ4_NL    32     18    32   kvalues_iq4nl[k]      d                       0
   MXFP4     32     17    32   kvalues_mxfp4[k]      e8m0_half(e)            0
+  NVFP4     64     36    16   kvalues_mxfp4[k]      ue4m3(s)                0
+  Q2_0      64     18    64   k - 1                 d                       0
+  Q1_0     128     18   128   2k - 1                d                       0
   Q2_K     256     84    16   k                     d * (sc & 15)           -(dmin * (sc >> 4))
   Q3_K     256    110    16   k - 4 (k = q2 | h<<2) d * (sc6 - 32)          0
   Q4_K     256    144    32   k                     d * sc6                 -(dmin * m6)
@@ -20,9 +23,10 @@ bit-identical to gguf-py (off is the negated min product for the K types with mi
   Q6_K     256    210    16   k - 32                d * int8(sc)            0
   IQ4_XS   256    136    32   kvalues_iq4nl[k]      d * (ls6 - 32)          0
 
-Types with 32-weight blocks are handled as superblocks of 8 consecutive blocks (256 weights), so every type has
-QK = 256 weights per unit and SPEC[t]["nbytes"] is the byte size of 256 weights; a row of K % 256 == 0 weights is a
-whole number of units.
+Types with 32 / 64 / 128-weight blocks are handled as superblocks of 8 / 4 / 2 consecutive blocks (256 weights), so
+every type has QK = 256 weights per unit and SPEC[t]["nbytes"] is the byte size of 256 weights. Every unit is decoded
+on its own and the blocks of a matrix are contiguous, so such a matrix only needs K % block == 0 and
+rows * K % 256 == 0 (a unit may span two rows: Nemotron's experts, K = 2688 / 1856); the K types need K % 256 == 0.
 
 The position of every bit of every weight's k is a table (BITMAP), so unpack and pack are two gathers and need no
 per-type code: pack copies the input bytes and rewrites only the bits that hold k, so the scale fields are carried
@@ -31,7 +35,7 @@ over byte for byte. Fields: k [n, 256] uint16, ms [n, nsub, 2] float32 (mult, of
 import numpy as np
 
 from .. import paths  # noqa: F401  (puts the native gguf-py first on sys.path)
-from gguf.quants import IQ4_NL as _IQ4NL, MXFP4 as _MXFP4  # noqa: E402
+from gguf.quants import IQ4_NL as _IQ4NL, MXFP4 as _MXFP4, NVFP4 as _NVFP4  # noqa: E402
 
 QK = 256
 KV_IQ4NL = np.array(_IQ4NL.kvalues, np.float32)
@@ -46,6 +50,9 @@ _BASE = {
     "Q8_0": dict(block=32, bs=34, sub=32, nbits=8, levels=np.arange(256).astype(np.uint8).view(np.int8).astype(np.float32)),
     "IQ4_NL": dict(block=32, bs=18, sub=32, nbits=4, levels=KV_IQ4NL),
     "MXFP4": dict(block=32, bs=17, sub=32, nbits=4, levels=KV_MXFP4),
+    "NVFP4": dict(block=64, bs=36, sub=16, nbits=4, levels=KV_MXFP4),
+    "Q2_0": dict(block=64, bs=18, sub=64, nbits=2, levels=np.arange(4, dtype=np.float32) - 1),
+    "Q1_0": dict(block=128, bs=18, sub=128, nbits=1, levels=np.array([-1, 1], np.float32)),
     "Q2_K": dict(block=256, bs=84, sub=16, nbits=2, levels=np.arange(4, dtype=np.float32)),
     "Q3_K": dict(block=256, bs=110, sub=16, nbits=3, levels=np.arange(8, dtype=np.float32) - 4),
     "Q4_K": dict(block=256, bs=144, sub=32, nbits=4, levels=np.arange(16, dtype=np.float32)),
@@ -70,6 +77,16 @@ def _block_bits(t):
         return _nib32(1)
     if t == "Q4_1":
         return _nib32(4)
+    if t == "NVFP4":                                                           # 4 x 16 weights: w = 16s + m: byte 4 + 8s + m % 8 >> 4(m // 8)
+        i = np.arange(64)
+        s_, m_ = i // 16, i % 16
+        return [(i, 4 + 8 * s_ + m_ % 8, 4 * (m_ // 8) + b) for b in range(4)]
+    if t == "Q2_0":                                                            # weight i: byte 2 + i // 4 >> 2(i % 4)
+        i = np.arange(64)
+        return [(i, 2 + i // 4, 2 * (i % 4) + b) for b in range(2)]
+    if t == "Q1_0":                                                            # weight i: byte 2 + i // 8, bit i % 8
+        i = np.arange(128)
+        return [(i, 2 + i // 8, i % 8)]
     if t in ("Q5_0", "Q5_1"):
         o = 2 if t == "Q5_0" else 4                                             # qh u32 LE after d (and m)
         i = np.arange(32)
@@ -161,13 +178,16 @@ def _mult_off(t, raw):
     b = _BASE[t]
     n = raw.shape[0]
     zero = None
-    if b["block"] == 32:
-        blk = raw.reshape(n * 8, b["bs"])
+    if b["block"] < QK:
+        per = QK // b["block"]
+        blk = raw.reshape(n * per, b["bs"])
         if t == "MXFP4":
-            mult = _MXFP4.e8m0_to_fp32_half(blk[:, :1].copy()).reshape(n, 8)
+            mult = _MXFP4.e8m0_to_fp32_half(blk[:, :1].copy()).reshape(n, per)
+        elif t == "NVFP4":
+            mult = _NVFP4.ue4m3_to_fp32(blk[:, :4].copy()).astype(np.float32).reshape(n, QK // b["sub"])
         else:
-            mult = _f16(blk[:, :2]).reshape(n, 8)
-        off = _f16(blk[:, 2:4]).reshape(n, 8) if t in ("Q4_1", "Q5_1") else zero
+            mult = _f16(blk[:, :2]).reshape(n, per)
+        off = _f16(blk[:, 2:4]).reshape(n, per) if t in ("Q4_1", "Q5_1") else zero
     elif t == "Q2_K":
         sc = raw[:, :16]
         d, dmin = _f16(raw[:, 80:82]), _f16(raw[:, 82:84])

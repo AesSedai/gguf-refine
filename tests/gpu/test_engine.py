@@ -175,8 +175,16 @@ class Engine(unittest.TestCase):
 
     # ---- scalar types (Q4_0 .. Q8_0, Q2_K .. Q6_K, IQ4_NL, IQ4_XS, MXFP4)
     def test_scalar(self):
-        R, K, dev = R_ROWS, 2048, self.dev
-        for t in iq.SCALAR:
+        self.scalar(iq.SCALAR, 2048)
+
+    def test_scalar_k32(self):
+        """32 / 64 / 128-weight-block types with K % 256 != 0 (Nemotron experts: 2688, 1856): 256-weight units span rows"""
+        for K in (2688, 1856):
+            self.scalar([t for t in iq.SCALAR if iq.SPEC[t]["block"] < 256 and K % iq.SPEC[t]["block"] == 0], K)
+
+    def scalar(self, types, K):
+        R, dev = R_ROWS, self.dev
+        for t in types:
             with self.subTest(t=t):
                 Ws, Hs, fs = make_problem(t, R, K, dev, single_thread)
                 rr = reference.ScalarRefiner(t, dev)
