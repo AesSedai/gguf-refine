@@ -3,7 +3,7 @@
 FastRefiner.run(W, Hf, mult, code, nmat): coordinate descent over the codewords of E stacked problems [E, Rt, K]
 against per-problem Hessians Hf [E, K, K], minimising tr((Q - W) Hf (Q - W)^T) with the scales fixed at their stock
 values. Supported: IQ2_S, IQ3_S, the parity-sign types IQ2_XXS / IQ2_XS / IQ3_XXS, IQ1_S / IQ1_M, and the scalar types of
-quant.scalar (Q4_0 / Q4_1 / Q5_0 / Q5_1 / Q8_0, Q2_K .. Q6_K, IQ4_NL / IQ4_XS, MXFP4). Model-independent:
+quant.scalar (Q4_0 / Q4_1 / Q5_0 / Q5_1 / Q8_0, Q1_0 / Q2_0, Q2_K .. Q6_K, IQ4_NL / IQ4_XS, MXFP4 / NVFP4). Model-independent:
 callers supply W, H and the stock codes. The fp64 reference implementations are in tests/gpu/reference.py.
 
 Execution
@@ -327,6 +327,8 @@ class FastRefiner:
         CW = 8 if self.parity else gs                                         # columns per visited item
         NI = K // CW                                                          # items per sweep
         BSZ = cfg["BSZ"]
+        if self.scalar and K % BSZ:                                           # 32-weight-block types: K % 32 only (Nemotron 2688, 1856)
+            BSZ = next(b for b in (64, 32) if K % b == 0)
         NB = BSZ // CW
         assert NI % NB == 0, (NI, NB)
         nblk = NI // NB

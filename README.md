@@ -3,8 +3,9 @@
 Hessian-refined GGUF quantization: the same stock block formats (the output loads in unmodified llama.cpp), with
 codewords chosen to minimise tr((Q-W) H (Q-W)^T) under calibration activations and the stock scales fixed; plus
 per-tensor type allocation and KLD evaluation against a native reference. Refinable types: the IQ vector types
-(IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S) and the scalar types (Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q2_K, Q3_K,
-Q4_K, Q5_K, Q6_K, IQ4_NL, IQ4_XS, MXFP4).
+(IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S) and the scalar types (Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q1_0, Q2_0,
+Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, IQ4_NL, IQ4_XS, MXFP4, NVFP4; the 32 / 64 / 128-weight-block ones need K % block == 0
+only, e.g. Nemotron's experts at K = 2688 / 1856).
 
 Kimi-K3.1-Pro, all 92 MoE layers refined (experts IQ2_XXS, non-experts Q6_K, 701 GiB), against an identically built
 stock file: combined c8192 KLD 0.0675 -> 0.0493 (-27%, 20/20 chunks; -25% on tokens with no overlap with the
