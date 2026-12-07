@@ -75,10 +75,30 @@ def model_experts(llama_args):
     return out
 
 
+def model_loop(llama_args):
+    """-> cache slot -> physical layer, for a looped model (ARCH.loop.start / end keys, e.g. inkling2_loop); None
+    otherwise. The 2nd and later passes over the loop core run the same blk.N expert weights, but the graph names
+    their routing-weight nodes by cache slot (n_layer and up): map the slots back so each pass adds to its layer's
+    Hessian with its own routing weights"""
+    import gguf
+    m = llama_args[llama_args.index("-m") + 1] if "-m" in llama_args else llama_args[llama_args.index("--model") + 1]
+    r = gguf.GGUFReader(m)
+    def kv(k):
+        f = r.fields.get(k)
+        return None if f is None else f.contents()
+    arch = kv("general.architecture")
+    s, e, n = kv(f"{arch}.loop.start"), kv(f"{arch}.loop.end"), kv(f"{arch}.block_count")
+    if s is None or e is None:
+        return None
+    s, e, n = int(s), int(e), int(n)
+    return lambda L: L if L < n else s + (L - n) % (e - s)
+
+
 class MoeCapture:
     """mc = MoeCapture(llama_args, n_expert); mc.start(layers, split); mc.decode(tokens); mc.write(out, meta)"""
 
-    def __init__(self, args, n_expert):
+    def __init__(self, args, n_expert, phys=None):
+        self.phys = phys or (lambda L: L)      # routing-weight node slot -> physical layer (looped models)
         lib = ctypes.CDLL(str(paths.LLAMA_BIN / "libllama-capture.so"), mode=ctypes.RTLD_GLOBAL)
         lib.lc_open.restype = ctypes.c_void_p
         lib.lc_open.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_char_p), CB, ctypes.c_void_p]
@@ -111,7 +131,7 @@ class MoeCapture:
 
     def _want(self, name, op):
         m = (WNODE if op == NODE else EXPS).match(name)
-        return (op in (NODE, MUL_MAT_ID)) and bool(m) and int(m.group(1)) in self.layers
+        return (op in (NODE, MUL_MAT_ID)) and bool(m) and self.phys(int(m.group(1))) in self.layers
 
     def _on(self, user, name, op, ask, x, ids):
         try:
@@ -120,7 +140,7 @@ class MoeCapture:
                 return int(self._want(name, op))
             xt = x.contents
             if op == NODE:                                          # [1, n_used, n_tok] or [n_used, n_tok]
-                L = int(WNODE.match(name).group(1))
+                L = self.phys(int(WNODE.match(name).group(1)))
                 if xt.type != F32:
                     raise RuntimeError(f"{name}: routing weights of ggml type {xt.type}, expected f32")
                 v = (cuda_view(xt, torch.float32, (xt.ne[2], xt.ne[1], 1))[..., 0] if xt.ne[0] == 1
@@ -250,7 +270,10 @@ def main(argv=None):
           f"{len(todo)} to do, {a.layers_per_pass} per pass", flush=True)
     if not todo:
         return 0
-    mc = MoeCapture(llama, next(iter(nexp.values())))
+    phys = model_loop(llama)
+    if phys:
+        print(f"[{time.strftime('%H:%M:%S')}] looped model: the passes over the loop core add to the same layers", flush=True)
+    mc = MoeCapture(llama, next(iter(nexp.values())), phys)
     t0 = time.time()
     for i in range(0, len(todo), a.layers_per_pass):
         batch = todo[i:i + a.layers_per_pass]

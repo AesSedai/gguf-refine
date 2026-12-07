@@ -74,7 +74,7 @@ class LlamaCapture:
         self.G = gram_io.Grams()
         self.G.on = True
         self.groups = {}           # group key -> [weights]
-        self.cur, self.seen = {}, set()
+        self.cur, self.first = {}, None   # first weight of a ubatch: its next call starts the next ubatch
         self.frozen = False        # group membership is fixed after the first ubatch
         self.gemm_s, self.n_cb, self.err = 0.0, 0, None
         self._cb = CB(self._on)
@@ -104,11 +104,11 @@ class LlamaCapture:
             t = x.contents
             if t.device < 0:
                 raise RuntimeError(f"{name}: input is not in CUDA memory (device {t.device}); keep the layers on GPUs")
-            if name in self.seen:                                          # every weight runs once per ubatch
-                self.seen.clear()
-                self.cur.clear()
+            if self.first is None:                                         # looped models run the core's weights several
+                self.first = name                                          # times per ubatch (one input group per pass,
+            elif name == self.first:                                       # same Gram): only the first weight marks a
+                self.cur.clear()                                           # new ubatch
                 self.frozen = True
-            self.seen.add(name)
             key = (t.node, t.data, tuple(t.ne), tuple(t.nb))     # the node: names repeat (Qwen4 hc_mixed) and addresses are reused
             g = self.cur.get(key)
             if g is not None:                                              # same input as an earlier weight
