@@ -74,6 +74,7 @@ class LlamaCapture:
         self.G = gram_io.Grams()
         self.G.on = True
         self.groups = {}           # group key -> [weights]
+        self.wgroup = {}           # weight -> its group (a looped core visits it once per pass, inputs in any order)
         self.cur, self.first = {}, None   # first weight of a ubatch: its next call starts the next ubatch
         self.frozen = False        # group membership is fixed after the first ubatch
         self.gemm_s, self.n_cb, self.err = 0.0, 0, None
@@ -113,15 +114,17 @@ class LlamaCapture:
             g = self.cur.get(key)
             if g is not None:                                              # same input as an earlier weight
                 if name not in self.groups[g]:
-                    if self.frozen:
-                        raise RuntimeError(f"{name} joined group {g} after the first ubatch")
+                    if self.frozen or name in self.wgroup:
+                        raise RuntimeError(f"{name} joined group {g} after the first ubatch or from group {self.wgroup.get(name)}")
                     self.groups[g].append(name)
+                    self.wgroup[name] = g
                 return 1
-            g = name
+            g = self.wgroup.get(name, name)                                # another pass of a loop core: same group
             if g not in self.groups:
                 if self.frozen:
                     raise RuntimeError(f"new input group {g} after the first ubatch")
                 self.groups[g] = [name]
+                self.wgroup[name] = g
             self.cur[key] = g
             dev = torch.device("cuda", t.device)
             xs = torch.as_tensor(_Cuda(t), device=dev)
