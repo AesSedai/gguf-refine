@@ -32,7 +32,8 @@ MUL_MAT, MUL_MAT_ID = 0, 1                              # op codes of the lc cal
 
 class LcTensor(ctypes.Structure):
     _fields_ = [("data", ctypes.c_void_p), ("type", ctypes.c_int32), ("device", ctypes.c_int32),
-                ("ne", ctypes.c_int64 * 4), ("nb", ctypes.c_uint64 * 4), ("name", ctypes.c_char * 64)]
+                ("ne", ctypes.c_int64 * 4), ("nb", ctypes.c_uint64 * 4), ("name", ctypes.c_char * 64),
+                ("node", ctypes.c_void_p)]
 
 
 CB = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int32, ctypes.c_int32,
@@ -61,7 +62,7 @@ class LlamaCapture:
     weights: the GGUF tensor names to capture (default: every tensor llama.cpp multiplies with that is named
     blk.* / output / token_embd)."""
 
-    def __init__(self, args, weights=None, min_rows=16):
+    def __init__(self, args, weights=None, min_rows=16, skip=""):
         lib = ctypes.CDLL(str(paths.LLAMA_BIN / "libllama-capture.so"), mode=ctypes.RTLD_GLOBAL)
         lib.lc_open.restype = ctypes.c_void_p
         lib.lc_open.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_char_p), CB, ctypes.c_void_p]
@@ -69,6 +70,7 @@ class LlamaCapture:
         lib.lc_decode.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int32), ctypes.c_int32, ctypes.c_int32]
         lib.lc_close.argtypes = [ctypes.c_void_p]
         self.lib, self.weights, self.min_rows = lib, None if weights is None else set(weights), min_rows
+        self.skip = re.compile(skip) if skip else None
         self.G = gram_io.Grams()
         self.G.on = True
         self.groups = {}           # group key -> [weights]
@@ -88,6 +90,8 @@ class LlamaCapture:
     def _want(self, name, op, x):
         if op != MUL_MAT or x.type != 0 or x.ne[1] * x.ne[2] * x.ne[3] < self.min_rows:
             return False
+        if self.skip is not None and self.skip.search(name):
+            return False
         if self.weights is not None:
             return name in self.weights
         return name.startswith("blk.") or name.startswith("output") or name == "token_embd.weight"
@@ -105,7 +109,7 @@ class LlamaCapture:
                 self.cur.clear()
                 self.frozen = True
             self.seen.add(name)
-            key = (t.name, t.data, tuple(t.ne), tuple(t.nb))                # graph allocator reuses addresses
+            key = (t.node, t.data, tuple(t.ne), tuple(t.nb))     # the node: names repeat (Qwen4 hc_mixed) and addresses are reused
             g = self.cur.get(key)
             if g is not None:                                              # same input as an earlier weight
                 if name not in self.groups[g]:
@@ -194,11 +198,12 @@ def main(argv=None):
     ap.add_argument("--part-id", type=int, required=True, help="recorded in the Gram metadata (merge_grams splits on it)")
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--reserve-gb", type=float, default=8.0)
+    ap.add_argument("--skip", default="", help="regex: weights not to capture (e.g. inputs too wide for the GPU memory left)")
     a = ap.parse_args(argv)
     toks = np.load(a.tokens)
     s0, s1 = (0, toks.shape[0]) if a.seqs is None else map(int, a.seqs.split(":"))
     toks = toks[s0:s1]
-    lc = LlamaCapture(llama)
+    lc = LlamaCapture(llama, skip=a.skip)
     n_par = lc.n_seq_max
     print(f"[{time.strftime('%H:%M:%S')}] {toks.shape[0]} sequences x {toks.shape[1]}, {n_par} per call "
           f"(n_ctx {lc.n_ctx}, n_batch {lc.n_batch}, n_ubatch {lc.n_ubatch})", flush=True)

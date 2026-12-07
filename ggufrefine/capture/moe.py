@@ -137,7 +137,7 @@ class MoeCapture:
                 self.seen.clear()
                 self.inp.clear()
             self.seen.add(name)
-            key = (L, xt.data, K, xt.ne[1])                        # the graph allocator reuses addresses
+            key = (L, xt.node, xt.data, K, xt.ne[1])               # the node: names repeat and addresses are reused
             g = self.inp.get(key) if role != "ffn_down_exps" else None
             if g is not None and g != "ffn_down_exps":
                 if name not in self.members[(L, g)]:

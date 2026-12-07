@@ -1,0 +1,22 @@
+diff --git a/tools/capture/capture.cpp b/tools/capture/capture.cpp
+--- a/tools/capture/capture.cpp
++++ b/tools/capture/capture.cpp
+@@ -29,7 +29,9 @@ typedef struct {
+     int32_t  device;    // -1 host memory, n >= 0 CUDA ordinal, -2 another device type
+     int64_t  ne[4];
+     uint64_t nb[4];
+-    char     name[64];  // graph name of the tensor (e.g. attn_norm-0): unique per layer, unlike data
++    char     name[64];  // graph name of the tensor (e.g. attn_norm-0); not always unique per layer (Qwen4: hc_mixed-L
++                        // feeds both the attention and the FFN), and data is reused by the allocator
++    const void * node;  // the graph node itself: same node = same input, whatever its name and address
+ } lc_tensor;
+ 
+ #define LC_MUL_MAT    0
+@@ -78,6 +80,7 @@ static void fill(lc_tensor & o, const ggml_tensor * t) {
+         o.nb[i] = t->nb[i];
+     }
+     std::snprintf(o.name, sizeof(o.name), "%s", t->name);
++    o.node = t;
+ }
+ 
+ static bool lc_eval_cb(struct ggml_tensor * t, bool ask, void * user_data) {

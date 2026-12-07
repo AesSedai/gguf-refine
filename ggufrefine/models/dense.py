@@ -102,7 +102,7 @@ class Hessians:
 
 class GgufWeights:
     def __init__(self, path):
-        self.g = ggufio.Gguf(path)
+        self.g = ggufio.SplitGguf(path)                                      # a split reference is read whole
 
     def weights(self, name, e):
         return self.g.weights(name, e)
@@ -110,7 +110,7 @@ class GgufWeights:
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("--gguf", type=Path, required=True, help="reference-precision GGUF (BF16 / F16 / F32)")
+    ap.add_argument("--gguf", type=Path, required=True, help="reference-precision GGUF (BF16 / F16 / F32; first shard of a split one)")
     ap.add_argument("--grams", type=Path, required=True, help="merge_grams output (train / test splits)")
     ap.add_argument("--stock", type=Path, default=None, help="the stock GGUF (read only): stock codes and types")
     ap.add_argument("--imatrix", type=Path, default=None, help="with --type / --types: the imatrix to requantize with")
@@ -132,7 +132,7 @@ def main(argv=None):
     ap.add_argument("--allow-empty", action="store_true", help="exit 0 when the requested layers hold nothing to "
                     "refine (a shard of a larger run, whose caller checks the total)")
     a = ap.parse_args(argv)
-    info = ggufio.tensor_table(a.gguf)
+    info = ggufio.SplitGguf(a.gguf).info
     splits = GramSplits(a.grams)
     only = set(a.only.split(",")) if a.only else None
     per_role = dict(kv.split("=") for kv in a.types.split(",")) if a.types else {}
